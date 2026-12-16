@@ -37,7 +37,7 @@ You copied `countries.json` into your project once. Nobody has looked at it sinc
 You need [Node.js](https://nodejs.org) 22 or newer. In your project:
 
 ```sh
-npx github:Anomo1/freshlock init --github
+npx freshlock init --github
 ```
 
 This finds your data files and compares them with links in your project and with
@@ -67,7 +67,7 @@ order of JSON keys and line endings are not changes.
 
 ## Commands
 
-Every command starts with `npx github:Anomo1/freshlock`.
+Every command starts with `npx freshlock`.
 
 | Command | |
 | :-- | :-- |

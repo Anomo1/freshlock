@@ -9,7 +9,8 @@
 - Pictures: `design/pictures.mjs` (needs Playwright, see its first lines).
 - Release: same version in `package.json` and `CHANGELOG.md`, commit, push a tag like `v0.2.0`. The workflow
   tests, publishes the GitHub release and moves the `v0` tag that users of the action follow.
-- npm: run the workflow `npm` by hand after the release. It needs trusted publishing, set on npmjs.com.
+- npm: `npm login`, then `npm publish` after the release. Both ask Anomo for his key in the browser.
+  The workflow `npm.yml` can do it without a key once a trusted publisher is set on npmjs.com.
 
 ## Traps
 - Commit `dist/`. The action and `npx github:Anomo1/freshlock` run it. CI fails if it is out of date.
