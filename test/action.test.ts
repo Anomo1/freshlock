@@ -71,13 +71,13 @@ describe("pull-request", () => {
     expect(r.pulls).toHaveLength(1);
     expect(r.pulls[0]).toMatchObject({ title: "Update a.json", head: "freshlock/update", base: "main" });
     expect(r.pulls[0]!.body).toMatch(/1 added \(21 rows\)[\s\S]*\+ 20 n20/);
-    expect(git(r.remote, "show", "freshlock/update:data/a.json")).toBe(rows(21));
-    expect(git(r.remote, "show", "main:data/a.json")).toBe(rows(20));
-    const commit = git(r.remote, "rev-parse", "freshlock/update");
+    expect(git(r.remote, "--git-dir=.", "show", "freshlock/update:data/a.json")).toBe(rows(21));
+    expect(git(r.remote, "--git-dir=.", "show", "main:data/a.json")).toBe(rows(20));
+    const commit = git(r.remote, "--git-dir=.", "rev-parse", "freshlock/update");
 
     const again = await r.action("pull-request");
     expect(again.out).toMatch(/already has these changes/);
-    expect(git(r.remote, "rev-parse", "freshlock/update")).toBe(commit);
+    expect(git(r.remote, "--git-dir=.", "rev-parse", "freshlock/update")).toBe(commit);
 
     server.answers["a.json"] = rows(22);
     expect((await r.action("pull-request")).out).toMatch(/Updated/);
@@ -99,7 +99,7 @@ describe("pull-request", () => {
     server.answers["f.json"] = rows(20);
     await r.action("pull-request");
     expect(r.pulls[0]!.title).toBe("Update e.json");
-    expect(git(r.remote, "show", "freshlock/update:data/f.json")).toBe(rows(20));
+    expect(git(r.remote, "--git-dir=.", "show", "freshlock/update:data/f.json")).toBe(rows(20));
 
     server.answers["e.json"] = 503;
     await r.action("pull-request");
@@ -116,7 +116,7 @@ describe("pull-request", () => {
     const { outputs } = await r.action("pull-request");
     expect(outputs).toMatch(/changed=false/);
     expect(r.pulls[0]!.title).toBe("Confirm data files");
-    expect(git(r.remote, "diff", "--name-only", "main", "freshlock/update")).toBe("data.lock");
+    expect(git(r.remote, "--git-dir=.", "diff", "--name-only", "main", "freshlock/update")).toBe("data.lock");
   });
 
   test("a source that is gone fails the job, one that is down does not", async () => {
