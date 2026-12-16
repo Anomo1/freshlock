@@ -1,69 +1,181 @@
-import { stableStringify } from "./normalize.js";
 import type { NormalizeMode } from "./lockfile.js";
+import { stableStringify } from "./normalize.js";
+import { isObject, sizeOf, toTables, unitOf, type Row } from "./table.js";
+import { clean } from "./text.js";
 
-const KEY_CANDIDATES = ["id", "code", "key", "name", "alpha2", "cca2"];
+export interface Diff {
+  /** What is counted: "rows", "entries", "lines" or "bytes". */
+  unit: string;
+  before: number;
+  after: number;
+  added: string[];
+  removed: string[];
+  /** Each field is described in words, e.g. "population 331 → 334". */
+  changed: { name: string; fields: string[] }[];
+}
 
-function pickKey(rows: Record<string, unknown>[]): string | null {
-  for (const key of KEY_CANDIDATES) {
-    const values = rows.map((r) => r[key]).filter((v) => v !== undefined);
-    if (values.length === rows.length && new Set(values.map(String)).size === rows.length) {
-      return key;
+const short = (value: unknown) => clean(value, 48);
+const isScalar = (value: unknown) => typeof value === "string" || typeof value === "number";
+const KEY_NAMES = ["id", "code", "key", "cca2", "alpha2", "iso2", "cca3", "alpha3", "iso3", "slug", "ident", "name"];
+
+/**
+ * A field that names every row exactly once, before and after. A row number would do that
+ * too, so the field whose values survived best comes first.
+ */
+function findKey(before: Row[], after: Row[]): string | null {
+  const sample = before[0] ?? after[0];
+  if (!sample) return null;
+  const valuesOf = (rows: Row[], field: string) => {
+    const values = new Set<string>();
+    for (const row of rows) {
+      const value = row[field];
+      if (!isScalar(value) || value === "" || values.has(String(value))) return null;
+      values.add(String(value));
+    }
+    return values;
+  };
+  const keys = Object.keys(sample).slice(0, 100).flatMap((field) => {
+    const [old, now] = [valuesOf(before, field), valuesOf(after, field)];
+    if (!old || !now) return [];
+    let kept = 0;
+    for (const value of old) if (now.has(value)) kept++;
+    const rank = KEY_NAMES.indexOf(field.toLowerCase());
+    const unreadable = typeof sample[field] === "number" || /^https?:/.test(String(sample[field]));
+    return [{ field, kept, rank: rank < 0 ? KEY_NAMES.length : rank, unreadable }];
+  });
+  const most = Math.max(0, ...keys.map(({ kept }) => kept));
+  return keys
+    .filter(({ kept }) => kept >= most * 0.95)
+    .sort((a, b) => a.rank - b.rank || Number(a.unreadable) - Number(b.unreadable))[0]?.field ?? null;
+}
+
+/** "XK Kosovo" instead of "XK", when the row has a readable name. */
+function nameOf(id: string, row: unknown): string {
+  const name = isObject(row) ? row["name"] : undefined;
+  const readable = isObject(name) ? name["common"] : name;
+  return short(typeof readable === "string" && readable !== id ? `${id} ${readable}` : id);
+}
+
+function describeList(before: unknown[], after: unknown[]): string {
+  const [old, now] = [before.map(stableStringify), after.map(stableStringify)];
+  const { added, removed } = compareLists(old, now);
+  const list = (sign: string, items: string[]) =>
+    items.length > 3 ? [`${items.length} ${sign === "+" ? "added" : "removed"}`] : items.map((item) => sign + short(item.replace(/^"(.*)"$/, "$1")));
+  return [...list("+", added), ...list("-", removed)].join(" ") || "in another order";
+}
+
+function compareFields(before: unknown, after: unknown, path = ""): string[] {
+  if (isObject(before) && isObject(after)) {
+    return [...new Set([...Object.keys(before), ...Object.keys(after)])].flatMap((field) =>
+      compareFields(before[field], after[field], path ? `${path}.${field}` : field));
+  }
+  if (stableStringify(before) === stableStringify(after)) return [];
+  const label = path ? `${short(path)} ` : "";
+  if (before === undefined) return [`${label}added: ${short(after)}`];
+  if (after === undefined) return [`${label}removed`];
+  if (Array.isArray(before) && Array.isArray(after)) return [label + describeList(before, after)];
+  return [`${label}${short(before)} → ${short(after)}`];
+}
+
+type Changes = Pick<Diff, "added" | "removed" | "changed">;
+
+function compareMaps(before: Map<string, unknown>, after: Map<string, unknown>): Changes {
+  const changes: Changes = { added: [], removed: [], changed: [] };
+  for (const [id, row] of after) {
+    if (!before.has(id)) changes.added.push(nameOf(id, row));
+    else {
+      const fields = compareFields(before.get(id), row);
+      if (fields.length) changes.changed.push({ name: nameOf(id, row), fields });
     }
   }
-  return null;
+  for (const [id, row] of before) if (!after.has(id)) changes.removed.push(nameOf(id, row));
+  return changes;
 }
 
-function diffKeyedRows(
-  oldRows: Record<string, unknown>[],
-  newRows: Record<string, unknown>[],
-  key: string,
-): string {
-  const oldMap = new Map(oldRows.map((r) => [String(r[key]), r]));
-  const newMap = new Map(newRows.map((r) => [String(r[key]), r]));
-  let added = 0;
-  let removed = 0;
-  let changed = 0;
-  for (const k of newMap.keys()) if (!oldMap.has(k)) added++;
-  for (const [k, oldRow] of oldMap) {
-    const newRow = newMap.get(k);
-    if (newRow === undefined) removed++;
-    else if (stableStringify(oldRow) !== stableStringify(newRow)) changed++;
+/** Compares without names. The same line twice counts twice. */
+function compareLists(before: string[], after: string[]): Changes {
+  const left = new Map<string, number>();
+  for (const line of before) left.set(line, (left.get(line) ?? 0) + 1);
+  const added: string[] = [];
+  for (const line of after) {
+    const count = left.get(line) ?? 0;
+    if (count) left.set(line, count - 1);
+    else added.push(clean(line, 90));
   }
-  return `+${added} rows, -${removed} rows, ~${changed} changed (keyed by "${key}")`;
+  const removed = [...left].flatMap(([line, count]) => Array<string>(count).fill(clean(line, 90)));
+  return { added, removed, changed: [] };
 }
 
-function diffLines(oldText: string, newText: string): string {
-  const oldLines = new Set(oldText.split(/\r?\n/));
-  const newLines = new Set(newText.split(/\r?\n/));
-  let added = 0;
-  let removed = 0;
-  for (const l of newLines) if (!oldLines.has(l)) added++;
-  for (const l of oldLines) if (!newLines.has(l)) removed++;
-  return `+${added} lines, -${removed} lines`;
+/** A row without a name of its own: short values in column order, or JSON. */
+const showRow = (row: Row) => {
+  const values = Object.values(row);
+  return values.every((value) => typeof value === "string") ? JSON.stringify(values).slice(2, -2).replaceAll('","', ", ") : stableStringify(row);
+};
+
+function compareRows(before: Row[], after: Row[]): Changes {
+  const key = findKey(before, after);
+  if (!key) return compareLists(before.map(showRow), after.map(showRow));
+  const byKey = (rows: Row[]) => new Map(rows.map((row) => [String(row[key]), row as unknown]));
+  return compareMaps(byKey(before), byKey(after));
 }
 
-/** Human-readable one-line summary of what changed between two versions of a data file. */
-export function summarizeDiff(oldContent: Buffer, newContent: Buffer, mode: NormalizeMode): string {
+export function diffContent(before: Buffer, after: Buffer, mode: NormalizeMode): Diff {
+  let tables;
   try {
-    if (mode === "json") {
-      const oldVal = JSON.parse(oldContent.toString("utf8")) as unknown;
-      const newVal = JSON.parse(newContent.toString("utf8")) as unknown;
-      if (Array.isArray(oldVal) && Array.isArray(newVal)) {
-        const oldRows = oldVal.filter((r) => r !== null && typeof r === "object") as Record<string, unknown>[];
-        const newRows = newVal.filter((r) => r !== null && typeof r === "object") as Record<string, unknown>[];
-        if (oldRows.length === oldVal.length && newRows.length === newVal.length) {
-          const key = pickKey(oldRows) ?? pickKey(newRows);
-          if (key) return diffKeyedRows(oldRows, newRows, key);
-        }
-        return `${oldVal.length} → ${newVal.length} items`;
-      }
-      return "content changed";
-    }
-    if (mode === "csv") {
-      return diffLines(oldContent.toString("utf8"), newContent.toString("utf8"));
-    }
+    tables = toTables(before, after, mode);
   } catch {
-    // fall through to byte summary
+    tables = toTables(before, after, "bytes"); // the old copy does not parse
   }
-  return `content changed (${oldContent.length} → ${newContent.length} bytes)`;
+  const [old, now] = tables;
+  const diff: Diff = {
+    unit: unitOf(now), before: sizeOf(old), after: sizeOf(now), added: [], removed: [], changed: [],
+  };
+  if (old.kind === "rows" && now.kind === "rows") {
+    Object.assign(diff, compareRows(old.rows, now.rows));
+    const rest = compareFields(old.rest, now.rest);
+    if (rest.length) diff.changed.unshift({ name: "top level", fields: rest });
+  } else if (old.kind === "map" && now.kind === "map") {
+    Object.assign(diff, compareMaps(new Map(Object.entries(old.map)), new Map(Object.entries(now.map))));
+  } else if (old.kind === "lines" && now.kind === "lines") {
+    Object.assign(diff, compareLists(old.lines, now.lines));
+  }
+  return diff;
+}
+
+/** Share of the old content that is still there, from 0 to 1. */
+export function overlap(diff: Diff): number {
+  return Math.max(0, diff.before - diff.removed.length) / Math.max(1, diff.before);
+}
+
+const number = new Intl.NumberFormat("en-US");
+
+export function summarize({ unit, before, after, added, removed, changed }: Diff): string {
+  const parts = [
+    added.length && `${number.format(added.length)} added`,
+    removed.length && `${number.format(removed.length)} removed`,
+    changed.length && `${number.format(changed.length)} changed`,
+  ].filter(Boolean);
+  if (unit === "bytes") return `${number.format(before)} to ${number.format(after)} bytes`;
+  return parts.length ? `${parts.join(", ")} (${number.format(after)} ${unit})` : `only order or formatting changed (${number.format(after)} ${unit})`;
+}
+
+export interface DiffLine {
+  sign: "+" | "-" | "~";
+  text: string;
+}
+
+/** The changes one by one, at most `limit` of each sort. */
+export function listChanges(diff: Diff, limit: number): DiffLine[] {
+  const lines: DiffLine[] = [];
+  const list = <T>(sign: DiffLine["sign"], items: T[], show: (item: T) => string) => {
+    for (const item of items.slice(0, limit)) lines.push({ sign, text: show(item) });
+    if (items.length > limit) lines.push({ sign, text: `and ${number.format(items.length - limit)} more` });
+  };
+  list("+", diff.added, String);
+  list("-", diff.removed, String);
+  list("~", diff.changed, ({ name, fields }) => {
+    const more = fields.length > 3 ? `, and ${fields.length - 3} more fields` : "";
+    return `${name}: ${fields.slice(0, 3).join(", ")}${more}`;
+  });
+  return lines;
 }

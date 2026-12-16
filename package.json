@@ -1,39 +1,48 @@
 {
   "name": "freshlock",
-  "version": "0.1.2",
-  "description": "Dependabot for the data files in your repo. Lock vendored datasets to their upstream source with an integrity hash and a freshness contract.",
+  "version": "0.2.0",
+  "description": "Dependabot for the data files in your repo. Locks copied JSON, CSV and text files to their source, refuses broken downloads, and opens a pull request when the source changes.",
   "license": "MIT",
   "type": "module",
   "bin": {
     "freshlock": "dist/cli.js"
   },
   "main": "dist/index.js",
+  "types": "dist/index.d.ts",
   "files": [
-    "dist",
-    "action.yml"
+    "dist"
   ],
   "engines": {
-    "node": ">=20"
+    "node": ">=22"
   },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Anomo1/freshlock.git"
+  },
+  "homepage": "https://anomo1.github.io/freshlock/",
+  "bugs": "https://github.com/Anomo1/freshlock/issues",
   "scripts": {
-    "build": "tsc",
-    "test": "vitest run",
-    "prepublishOnly": "npm run build && npm test"
+    "build": "node -e \"fs.rmSync('dist',{recursive:true,force:true})\" && tsc",
+    "test": "npm run build && vitest run",
+    "prepublishOnly": "npm test"
   },
   "keywords": [
-    "data",
+    "vendored-data",
+    "data-files",
+    "data-freshness",
+    "stale-data",
+    "dataset",
+    "json",
+    "csv",
     "lockfile",
     "dependabot",
-    "vendored-data",
-    "freshness",
+    "github-action",
     "ci",
-    "github-actions",
-    "dataset",
     "provenance"
   ],
   "devDependencies": {
-    "@types/node": "^20.14.0",
-    "typescript": "^5.5.0",
-    "vitest": "^2.1.0"
+    "@types/node": "^22.20.8",
+    "typescript": "^5.9.3",
+    "vitest": "^5.1.2"
   }
 }

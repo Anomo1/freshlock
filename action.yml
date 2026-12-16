@@ -1,5 +1,5 @@
 name: "Freshlock Data Check"
-description: "Fail CI when vendored data files go stale, and refresh them from upstream so a PR action can open a review"
+description: "Keep copied data files up to date: fail when one falls behind its source, or open a pull request with the changes"
 author: "Anomo"
 branding:
   icon: "refresh-cw"
@@ -7,35 +7,29 @@ branding:
 
 inputs:
   mode:
-    description: '"check" fails on stale/modified/missing data; "update" re-fetches upstream and applies changes to the working tree'
-    required: false
+    description: "check: fail when a file is edited, missing or too old. pull-request: open a pull request with what changed at the source. update: only change the files in the workspace"
     default: "check"
   strict:
-    description: "In check mode, also fail when upstream has drifted from the vendored copy"
-    required: false
+    description: "check: also fail on a change that is still within max-age"
     default: "false"
   working-directory:
-    description: "Directory containing data.lock"
-    required: false
+    description: "Folder with data.lock"
     default: "."
-  version:
-    description: "freshlock npm version to run"
-    required: false
-    default: "latest"
+  branch:
+    description: "pull-request: the branch to use"
+    default: "freshlock/update"
+  base:
+    description: "pull-request: the branch to merge into. Default: the branch the workflow runs on"
+  token:
+    description: "pull-request: the token that opens it. With the default token, GitHub does not start other workflows on the pull request"
+    default: ${{ github.token }}
+
+outputs:
+  changed:
+    description: "true when update or pull-request changed a file"
+  pull-request-url:
+    description: "Address of the pull request"
 
 runs:
-  using: "composite"
-  steps:
-    - name: Run freshlock
-      shell: bash
-      working-directory: ${{ inputs.working-directory }}
-      run: |
-        if [ "${{ inputs.mode }}" = "update" ]; then
-          npx --yes freshlock@${{ inputs.version }} update
-        else
-          if [ "${{ inputs.strict }}" = "true" ]; then
-            npx --yes freshlock@${{ inputs.version }} check --strict
-          else
-            npx --yes freshlock@${{ inputs.version }} check
-          fi
-        fi
+  using: "node24"
+  main: "dist/action.js"

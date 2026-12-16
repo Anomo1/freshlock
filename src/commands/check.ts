@@ -1,104 +1,78 @@
-import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
-import { readLockfile, LOCKFILE_NAME } from "../lockfile.js";
-import { detectNormalize, hashContent } from "../normalize.js";
-import { fetchSource } from "../fetch.js";
-import { evaluateStatus, isFailure, type DatasetStatus } from "../status.js";
 import { ageInDays } from "../age.js";
+import { listChanges, summarize, type Diff } from "../diff.js";
+import { examine } from "../examine.js";
+import { inParallel, type FetchOptions } from "../fetch.js";
+import { needLockfile, paint, print } from "../output.js";
+import { clean, command } from "../text.js";
+import { evaluateStatus, isFailure, type DatasetStatus } from "../status.js";
 
-export interface CheckOptions {
-  strict: boolean;
-  json: boolean;
-  /** Skip network fetches; only verify local integrity and staleness. */
-  offline: boolean;
+export interface CheckOptions extends FetchOptions {
+  strict?: boolean;
+  /** Do not ask upstream: only check the files here and their age. */
+  offline?: boolean;
 }
 
 export interface CheckResult {
   file: string;
   status: DatasetStatus;
+  failed: boolean;
   ageDays: number;
   maxAge?: string;
   detail?: string;
+  diff?: Diff;
 }
 
-const STATUS_LABEL: Record<DatasetStatus, string> = {
-  fresh: "✓ fresh",
-  drift: "≠ drift",
-  stale: "✗ stale",
-  modified: "✗ modified",
-  missing: "✗ missing",
-  "fetch-error": "✗ fetch-error",
-};
-
-export async function check(dir: string, options: CheckOptions): Promise<number> {
-  const lock = readLockfile(dir);
-  if (!lock) {
-    console.error(`No ${LOCKFILE_NAME} found. Run: freshlock init`);
-    return 1;
-  }
-
+export async function runCheck(dir: string, options: CheckOptions = {}): Promise<CheckResult[]> {
+  const lock = needLockfile(dir);
   const now = new Date();
-  const results: CheckResult[] = [];
-
-  for (const [file, entry] of Object.entries(lock.datasets)) {
-    const normalize = entry.normalize ?? detectNormalize(file);
-    const localPath = join(dir, file);
-
-    let localHash: string | null = null;
-    let corruptError: string | undefined;
-    if (existsSync(localPath)) {
-      try {
-        localHash = hashContent(readFileSync(localPath), normalize);
-      } catch (err) {
-        // Unparseable content (e.g. hand-edited JSON) never matches the lock — treat as modified.
-        localHash = "";
-        corruptError = err instanceof Error ? err.message : String(err);
-      }
-    }
-
-    let upstreamHash: string | null | undefined = undefined;
-    let detail: string | undefined;
-    if (!options.offline && localHash !== null && !corruptError) {
-      try {
-        upstreamHash = hashContent(await fetchSource(entry.source), normalize);
-      } catch (err) {
-        upstreamHash = null;
-        detail = err instanceof Error ? err.message : String(err);
-      }
-    }
-
+  return inParallel(Object.entries(lock.datasets), async ([file, entry]) => {
+    const seen = await examine(dir, file, entry, options);
     const status = evaluateStatus({
-      localHash,
-      upstreamHash,
-      integrity: entry.integrity,
+      here: seen.here,
+      upstream: options.offline ? "skipped" : !seen.upstream ? "unknown" : seen.upstream.sameAsHere ? "same" : "different",
       fetchedAt: entry.fetchedAt,
       maxAge: entry.maxAge,
       now,
     });
-    if (status === "drift") detail = "upstream changed — run: freshlock update";
-    if (status === "stale") detail = `older than max-age ${entry.maxAge} — run: freshlock update`;
-    if (status === "modified") {
-      detail = corruptError
-        ? `not valid ${normalize}: ${corruptError} — run: freshlock update`
-        : "local file no longer matches data.lock integrity";
-    }
+    const changed = seen.diff ? `Upstream changed: ${summarize(seen.diff)}. ` : "";
+    const problem = seen.problem ? `Not compared: ${seen.problem.text}. ` : "";
+    const force = command("update", "--force", file) ?? "freshlock update --force, with this file name";
+    const detail = {
+      fresh: undefined,
+      drift: `${changed}Run freshlock update.`,
+      stale: `${changed}${problem}Last confirmed more than ${entry.maxAge} ago. Run freshlock update.`,
+      modified: seen.here === "broken" ? `This is no longer valid ${seen.mode.toUpperCase()}. To go back to upstream: ${force}`
+        : seen.upstream?.sameAsHere ? "It matches upstream, but data.lock does not know that yet. Run freshlock update."
+        : `Edited here since it was locked. To go back to upstream: ${force}`,
+      missing: "The file is gone. Run freshlock update to restore it.",
+      unverified: problem.trim(),
+    }[status];
+    return {
+      file,
+      status,
+      failed: isFailure(status, options.strict ?? false),
+      ageDays: ageInDays(entry.fetchedAt, now),
+      maxAge: entry.maxAge,
+      detail,
+      diff: status === "drift" || status === "stale" ? seen.diff : undefined,
+    };
+  });
+}
 
-    results.push({ file, status, ageDays: ageInDays(entry.fetchedAt, now), maxAge: entry.maxAge, detail });
+export const countFailures = (results: CheckResult[]) => results.filter(({ failed }) => failed).length;
+
+export function printCheck(results: CheckResult[]): void {
+  const width = Math.max(0, ...results.map(({ file }) => file.length));
+  for (const { file, status, failed, detail, diff, ageDays } of results) {
+    const [sign, color] = failed ? (["✗", "red"] as const) : status === "fresh" ? (["✓", "green"] as const) : (["!", "yellow"] as const);
+    const age = ageDays === 0 ? "today" : ageDays === 1 ? "1 day ago" : `${ageDays} days ago`;
+    print(`${paint(color, `${sign} ${status.padEnd(10)}`)} ${clean(file).padEnd(width)}  ${paint("dim", `updated ${age}`)}`);
+    if (detail) print(`  ${detail}`);
+    if (diff) for (const { sign: mark, text } of listChanges(diff, 3)) print(`    ${mark} ${text}`);
   }
-
-  const failures = results.filter((r) => isFailure(r.status, options.strict));
-
-  if (options.json) {
-    console.log(JSON.stringify({ ok: failures.length === 0, results }, null, 2));
-  } else {
-    for (const r of results) {
-      const age = `${r.ageDays}d old${r.maxAge ? ` / max ${r.maxAge}` : ""}`;
-      console.log(`${STATUS_LABEL[r.status].padEnd(14)} ${r.file}  (${age})${r.detail ? `\n               ${r.detail}` : ""}`);
-    }
-    const drifted = results.filter((r) => r.status === "drift").length;
-    console.log(
-      `\n${results.length} dataset(s): ${results.length - failures.length - (options.strict ? 0 : drifted)} fresh, ${drifted} drifted, ${failures.length} failing`,
-    );
-  }
-  return failures.length > 0 ? 1 : 0;
+  const failed = countFailures(results);
+  const open = results.filter((result) => !result.failed && result.status !== "fresh").length;
+  const total = `${results.length} ${results.length === 1 ? "file" : "files"}`;
+  print(results.length === 0 ? "data.lock is empty. Add a file: freshlock add <file> <url>"
+    : `\n${total} checked: ${results.length - failed - open} fresh, ${open} to look at, ${failed} failed`);
 }

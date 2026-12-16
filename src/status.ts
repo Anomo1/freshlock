@@ -1,34 +1,31 @@
-import { isStale } from "./age.js";
+import { isPast } from "./age.js";
 
-export type DatasetStatus = "fresh" | "drift" | "stale" | "modified" | "missing" | "fetch-error";
+export type DatasetStatus = "fresh" | "drift" | "stale" | "modified" | "missing" | "unverified";
 
 export interface StatusInput {
-  /** Hash of the local vendored file, or null if the file is missing. */
-  localHash: string | null;
-  /** Hash of the freshly fetched upstream content; null = fetch failed; undefined = fetch skipped. */
-  upstreamHash?: string | null;
-  integrity: string;
+  /** The file here compared with data.lock. */
+  here: "intact" | "edited" | "broken" | "missing";
+  /** Upstream compared with the file here. "unknown": no usable answer. "skipped": not asked. */
+  upstream: "same" | "different" | "unknown" | "skipped";
   fetchedAt: string;
   maxAge?: string;
   now: Date;
 }
 
 /**
- * Pure status evaluation for one lockfile entry.
- * Precedence: missing > modified > fetch-error > stale > drift > fresh.
+ * Agreement counts, not age: a file that still matches upstream is fresh however old it is.
+ * The age only decides how long a difference, or an upstream that does not answer, is tolerated.
  */
-export function evaluateStatus(input: StatusInput): DatasetStatus {
-  if (input.localHash === null) return "missing";
-  if (input.localHash !== input.integrity) return "modified";
-  if (input.upstreamHash === null) return "fetch-error";
-  if (input.maxAge && isStale(input.fetchedAt, input.maxAge, input.now)) return "stale";
-  if (input.upstreamHash !== undefined && input.upstreamHash !== input.integrity) return "drift";
-  return "fresh";
+export function evaluateStatus({ here, upstream, fetchedAt, maxAge, now }: StatusInput): DatasetStatus {
+  if (here === "missing") return "missing";
+  if (here !== "intact") return "modified";
+  if (upstream === "same") return "fresh";
+  if (isPast(fetchedAt, maxAge, now)) return "stale";
+  return { different: "drift", unknown: "unverified", skipped: "fresh" }[upstream] as DatasetStatus;
 }
 
-/** Statuses that make `freshlock check` exit non-zero. Drift is a warning unless --strict. */
+/** Statuses that make `freshlock check` fail. Strict also fails on a difference that is still allowed. */
 export function isFailure(status: DatasetStatus, strict: boolean): boolean {
   if (status === "fresh") return false;
-  if (status === "drift") return strict;
-  return true;
+  return strict || (status !== "drift" && status !== "unverified");
 }
