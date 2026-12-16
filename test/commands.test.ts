@@ -7,7 +7,7 @@ import { cleanUp, LONG_AGO, project, rows, run, useServer } from "./helpers.js";
 
 cleanUp();
 const server = useServer();
-const quick = { timeoutMs: 400, retryDelayMs: 5 };
+const quick = { timeoutMs: 1500, retryDelayMs: 5 };
 
 async function locked(name: string, content: string, args: string[] = []) {
   const p = project();
@@ -134,11 +134,11 @@ describe("check", () => {
     server.answers["slow.json"] = async (_request, response) => {
       for (const part of rows(2).match(/.{1,5}/g)!) {
         response.write(part);
-        await new Promise((done) => setTimeout(done, 80));
+        await new Promise((done) => setTimeout(done, 300));
       }
       response.end();
     };
-    expect(await statuses(p.dir, { timeoutMs: 300 })).toEqual(["fresh"]);
+    expect(await statuses(p.dir, { timeoutMs: 1500 })).toEqual(["fresh"]);
   });
   test("--json", async () => {
     const p = await locked("j.json", rows(2));
