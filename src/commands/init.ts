@@ -29,7 +29,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: Anomo1/freshlock@v0${where && `\n        with:\n          ${where}`}
 
   # Opens a pull request when a source has changed.
@@ -40,7 +40,7 @@ jobs:
       contents: write
       pull-requests: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: Anomo1/freshlock@v0
         with:
           mode: pull-request${where && `\n          ${where}`}

@@ -102,7 +102,7 @@ jobs:
   check: # on push and pull request
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: Anomo1/freshlock@v0
 
   update: # every Monday
@@ -111,7 +111,7 @@ jobs:
       contents: write
       pull-requests: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: Anomo1/freshlock@v0
         with:
           mode: pull-request

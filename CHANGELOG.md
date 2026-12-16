@@ -2,6 +2,11 @@
 
 Versions follow [SemVer](https://semver.org). Before 1.0, a new minor version may change behaviour.
 
+## Unreleased
+
+### Changed
+- `init --github` writes `actions/checkout@v7`, which gives no Node.js 20 warning.
+
 ## 0.2.0 (2026-12-16)
 
 ### Added
