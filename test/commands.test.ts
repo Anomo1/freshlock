@@ -104,7 +104,7 @@ describe("check", () => {
     server.answers["h.json"] = () => {};
     const [result] = await runCheck(p.dir, quick);
     expect(result).toMatchObject({ status: "unverified", failed: false });
-    expect(result!.detail).toMatch(/stopped answering for 0\.4 seconds/);
+    expect(result!.detail).toMatch(/stopped answering for 1\.5 seconds/);
     expect((await runCheck(p.dir, { ...quick, strict: true }))[0]!.failed).toBe(true);
   });
   test("edited, broken and missing files", async () => {
