@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>Freshlock: a carton of data with a date stamp</title>
+  <path fill="#12314a" d="M20 4h24v8l10 12v36H10V24l10-12z"/>
+  <path fill="#f7f6f1" d="M14 27h36v29H14z"/>
+  <path fill="none" stroke="#12314a" stroke-width="4" stroke-linejoin="round" d="M28 33c-5 0-2 8-6 8 4 0 1 8 6 8M36 33c5 0 2 8 6 8-4 0-1 8-6 8"/>
+  <circle cx="50" cy="52" r="11" fill="#f0356b" stroke="#f7f6f1" stroke-width="3"/>
+  <path fill="none" stroke="#fff" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round" d="M45 52l4 4 7-8"/>
+</svg>

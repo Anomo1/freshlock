@@ -1,62 +1,89 @@
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
-import { readLockfile, writeLockfile, LOCKFILE_NAME } from "../lockfile.js";
-import { detectNormalize, hashContent } from "../normalize.js";
-import { fetchSource } from "../fetch.js";
-import { summarizeDiff } from "../diff.js";
+import { listChanges, summarize, type Diff } from "../diff.js";
+import { isPastHalf } from "../age.js";
+import { examine, type Examined } from "../examine.js";
+import { inParallel, type FetchOptions } from "../fetch.js";
+import { LOCKFILE_NAME, toLockName, writeLockfile, writeSafely } from "../lockfile.js";
+import { needLockfile, paint, print } from "../output.js";
+import { clean, command } from "../text.js";
 
-/**
- * Re-fetch upstream for the given files (or all), replace local copies when
- * upstream changed, and renew the freshness contract either way.
- */
-export async function update(dir: string, files: string[]): Promise<number> {
-  const lock = readLockfile(dir);
-  if (!lock) {
-    console.error(`No ${LOCKFILE_NAME} found. Run: freshlock init`);
-    return 1;
-  }
-  const targets = files.length > 0 ? files.map((f) => f.replaceAll("\\", "/")) : Object.keys(lock.datasets);
-  let failures = 0;
+export type UpdateOutcome = "updated" | "restored" | "unchanged" | "refused" | "protected" | "failed";
 
-  for (const file of targets) {
-    const entry = lock.datasets[file];
-    if (!entry) {
-      console.error(`✗ ${file}: not in ${LOCKFILE_NAME}`);
-      failures++;
-      continue;
+export interface UpdateResult {
+  file: string;
+  source: string;
+  outcome: UpdateOutcome;
+  detail?: string;
+  diff?: Diff;
+  /** The source itself is gone, so waiting will not help. */
+  gone?: boolean;
+  /** data.lock needs to be saved, also if the file stays the same. */
+  renew?: boolean;
+}
+
+export interface UpdateOptions extends FetchOptions {
+  files?: string[];
+  /** Accept suspicious downloads and overwrite edits made here. */
+  force?: boolean;
+  dryRun?: boolean;
+}
+
+export const needsAttention = ({ outcome }: UpdateResult) => ["refused", "protected", "failed"].includes(outcome);
+export const changedFile = ({ outcome }: UpdateResult) => outcome === "updated" || outcome === "restored";
+
+/** Somebody changed the file here, and not to what upstream has. */
+export const isOwnEdit = ({ here, upstream }: Examined) =>
+  (here === "edited" || here === "broken") && !upstream?.sameAsHere;
+
+export async function runUpdate(dir: string, options: UpdateOptions = {}): Promise<UpdateResult[]> {
+  const lock = needLockfile(dir);
+  const files = options.files?.length
+    ? [...new Set(options.files.map((file) => toLockName(dir, file)))]
+    : Object.keys(lock.datasets);
+  const unknown = files.filter((file) => !Object.hasOwn(lock.datasets, file));
+  if (unknown.length) throw new Error(`Not in ${LOCKFILE_NAME}: ${unknown.map((file) => clean(file)).join(", ")}`);
+  const now = new Date();
+
+  const results = await inParallel(files, async (file): Promise<UpdateResult> => {
+    const entry = lock.datasets[file]!;
+    const base = { file, source: entry.source };
+    const seen = await examine(dir, file, entry, options);
+    if (seen.problem) {
+      const outcome = seen.problem.kind === "suspicious" ? "refused" : "failed";
+      return { ...base, outcome, detail: seen.problem.text, gone: seen.problem.kind === "gone" };
     }
-    const normalize = entry.normalize ?? detectNormalize(file);
-    try {
-      const upstream = await fetchSource(entry.source);
-      const upstreamHash = hashContent(upstream, normalize);
-      const localPath = join(dir, file);
-      const old = existsSync(localPath) ? readFileSync(localPath) : null;
-      let localHash: string | null;
-      let corrupt = false;
+    const { content, hash, sameAsHere } = seen.upstream!;
+    if (isOwnEdit(seen) && !options.force) return { ...base, outcome: "protected", detail: "this file was edited here" };
+
+    const outcome = sameAsHere ? "unchanged" : seen.here === "missing" && hash === entry.integrity ? "restored" : "updated";
+    const renew = hash !== entry.integrity || isPastHalf(entry.fetchedAt, entry.maxAge, now);
+    if (!options.dryRun) {
       try {
-        localHash = old === null ? null : hashContent(old, normalize);
-      } catch {
-        // Unparseable local content (e.g. hand-edited JSON) always needs restoring.
-        localHash = "";
-        corrupt = true;
+        if (!sameAsHere) writeSafely(seen.path, content);
+      } catch (error) {
+        return { ...base, outcome: "failed", detail: `could not write the file (${clean((error as Error).message)})` };
       }
-      if (upstreamHash !== entry.integrity) {
-        writeFileSync(localPath, upstream);
-        console.log(`↑ ${file}: ${summarizeDiff(old ?? Buffer.alloc(0), upstream, normalize)}`);
-      } else if (localHash !== upstreamHash) {
-        writeFileSync(localPath, upstream);
-        console.log(`✓ ${file}: restored from upstream (local copy was ${old === null ? "missing" : corrupt ? "corrupt" : "modified"})`);
-      } else {
-        console.log(`✓ ${file}: unchanged upstream, contract renewed`);
-      }
-      entry.integrity = upstreamHash;
-      entry.fetchedAt = new Date().toISOString();
-    } catch (err) {
-      console.error(`✗ ${file}: ${err instanceof Error ? err.message : String(err)}`);
-      failures++;
+      entry.integrity = hash;
+      entry.fetchedAt = now.toISOString();
+    }
+    return { ...base, outcome, diff: seen.diff, renew };
+  });
+  if (!options.dryRun && results.some((result) => !needsAttention(result))) writeLockfile(dir, lock);
+  return results;
+}
+
+export function printUpdate(results: UpdateResult[], dryRun = false): void {
+  for (const { file: name, outcome, detail, diff } of results) {
+    const file = clean(name);
+    if (outcome === "unchanged") print(`${paint("green", "✓")} ${file}  ${paint("dim", "matches upstream")}`);
+    else if (outcome === "restored") print(`${paint("cyan", "↑")} ${file}  restored`);
+    else if (outcome === "updated") {
+      print(`${paint("cyan", "↑")} ${file}  ${diff ? summarize(diff) : "new file"}`);
+      if (diff) for (const { sign, text } of listChanges(diff, 4)) print(`    ${sign} ${text}`);
+    } else {
+      const advice = outcome === "failed" ? "The file here was left alone."
+        : `The file here was left alone. To take upstream anyway: ${command("update", "--force", name) ?? "freshlock update --force, with this file name"}`;
+      print(`${paint("red", "✗")} ${file}  ${outcome}: ${detail}\n    ${advice}`);
     }
   }
-
-  writeLockfile(dir, lock);
-  return failures > 0 ? 1 : 0;
+  if (dryRun) print("\nNothing was written (--dry-run).");
 }
