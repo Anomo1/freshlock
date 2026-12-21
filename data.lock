@@ -3,8 +3,8 @@
   "datasets": {
     "examples/data/countries.json": {
       "source": "https://raw.githubusercontent.com/mledoze/countries/master/countries.json",
-      "integrity": "sha256-c63ad6dc9d1eb7f2978355c45e36ce5125318314e31650311d234512c17f4ab6",
-      "fetchedAt": "2026-12-16T22:05:50.887Z",
+      "integrity": "sha256-683fb3e674c50700a01a8a42be5c8eef6e6cf2350021fb0f9141d222a9c6a615",
+      "fetchedAt": "2026-12-21T15:14:33.873Z",
       "normalize": "json"
     }
   }
